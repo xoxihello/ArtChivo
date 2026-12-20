@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mis Colores</title>
+<title>ArtChivo</title>
 <meta name="theme-color" content="#2B1B4A">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Caveat+Brush&family=Nunito:wght@400;600;800&display=swap" rel="stylesheet">
@@ -78,7 +78,7 @@ dialog img{width:100%;border-radius:8px;display:block}
 <body>
 <header>
   <div class="pencils" aria-hidden="true"><i style="background:#E5254F"></i><i style="background:#F57C00"></i><i style="background:#F4B400"></i><i style="background:#2E9E5B"></i><i style="background:#1E88E5"></i><i style="background:#7A3FD1"></i><i style="background:#E91E8C"></i></div>
-  <div class="row"><h1>Mis Colores</h1><span id="count"></span></div>
+  <div class="row"><h1>ArtChivo</h1><span id="count"></span></div>
   <nav>
     <button data-v="gal" class="on">Galería</button>
     <button data-v="new">Guardar dibujo</button>
@@ -100,8 +100,8 @@ dialog img{width:100%;border-radius:8px;display:block}
   <div id="empty" class="empty hide"><h2>Aquí vivirán tus dibujos</h2><p>Haz una foto a tu primer dibujo coloreado y se quedará guardado aquí.</p><button class="btn" onclick="show('new')">Guardar mi primer dibujo</button></div>
   <div class="panel" style="margin-top:24px">
     <h3>Copia de seguridad</h3>
-    <p class="note">Tus dibujos se guardan en este dispositivo y navegador. Descarga una copia de vez en cuando y podrás recuperarlo todo en otro móvil u ordenador.</p>
-    <div class="bar" style="margin:0"><button class="btn ghost" id="exp">Descargar copia</button><label class="btn ghost" style="cursor:pointer">Restaurar copia<input id="imp" type="file" accept="application/json" class="hide"></label></div>
+    <p class="note">Tus dibujos se guardan en este dispositivo y navegador. Descárgalos todos de una vez (un archivo ZIP con las fotos, cada una con su título y fecha en el nombre) y podrás recuperarlos en otro móvil u ordenador.</p>
+    <div class="bar" style="margin:0"><button class="btn ghost" id="exp">Descargar mis dibujos</button><label class="btn ghost" style="cursor:pointer">Recuperar dibujos<input id="imp" type="file" multiple accept="image/*,.zip,.json,application/zip,application/json" class="hide"></label></div>
   </div>
 </section>
 
@@ -239,13 +239,49 @@ $('saveNew').onclick=async()=>{
   toast('¡Guardado en tu galería!');show('gal');
 };
 
-/* ---------- Copia de seguridad ---------- */
-const b2d=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
-$('exp').onclick=async()=>{const l=await all();if(!l.length)return toast('Aún no hay nada que guardar');
-  const out=[];for(const d of l)out.push({...d,blob:await b2d(d.blob)});
-  download(new Blob([JSON.stringify({app:'miscolores',v:1,items:out})],{type:'application/json'}),'mis-colores-'+today()+'.json');toast('Copia descargada')};
-$('imp').onchange=async e=>{const f=e.target.files[0];if(!f)return;
-  try{const j=JSON.parse(await f.text());let n=0;for(const d of j.items){d.blob=await (await fetch(d.blob)).blob();await put(d);n++}toast(n+' dibujos restaurados');renderGal()}catch(err){toast('Ese archivo no es una copia válida')}e.target.value=''};
+/* ---------- Copia de seguridad (fotos en ZIP) ---------- */
+const enc=new TextEncoder(),dec=new TextDecoder();
+const CT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=CT[(c^u[i])&255]^(c>>>8);return(~c)>>>0};
+/* Guarda título, notas, etc. dentro del propio JPG (comentario invisible) para no perder nada al recuperar */
+async function withMeta(d){const u=new Uint8Array(await d.blob.arrayBuffer());
+  const m=enc.encode('ARTCHIVO:'+JSON.stringify({title:d.title,date:d.date,tech:d.tech,notes:(d.notes||'').slice(0,3000),stars:d.stars,fav:d.fav}));
+  if(u[0]!==0xFF||u[1]!==0xD8||m.length>65000)return u;
+  const o=new Uint8Array(u.length+m.length+4);o.set([0xFF,0xD8,0xFF,0xFE,(m.length+2)>>8,(m.length+2)&255]);o.set(m,6);o.set(u.subarray(2),6+m.length);return o}
+function readMeta(u){if(u[0]!==0xFF||u[1]!==0xD8)return null;let i=2;
+  while(i+4<u.length&&u[i]===0xFF){const k=u[i+1],len=(u[i+2]<<8)|u[i+3];
+    if(k===0xFE){const t=dec.decode(u.subarray(i+4,i+2+len));if(t.startsWith('ARTCHIVO:')){try{return JSON.parse(t.slice(9))}catch(e){}}return null}
+    if(k===0xDA)break;i+=2+len}return null}
+function zip(files){const parts=[],cd=[];let off=0;
+  for(const f of files){const nm=enc.encode(f.name),c=crc(f.data),n=nm.length,s=f.data.length;
+    const lh=new DataView(new ArrayBuffer(30));lh.setUint32(0,0x04034b50,true);lh.setUint16(4,20,true);lh.setUint16(6,0x800,true);lh.setUint16(12,33,true);lh.setUint32(14,c,true);lh.setUint32(18,s,true);lh.setUint32(22,s,true);lh.setUint16(26,n,true);
+    parts.push(lh.buffer,nm,f.data);
+    const ch=new DataView(new ArrayBuffer(46));ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x800,true);ch.setUint16(14,33,true);ch.setUint32(16,c,true);ch.setUint32(20,s,true);ch.setUint32(24,s,true);ch.setUint16(28,n,true);ch.setUint32(42,off,true);
+    cd.push(ch.buffer,nm);off+=30+n+s}
+  let cs=0;cd.forEach(x=>cs+=x.byteLength);
+  const e=new DataView(new ArrayBuffer(22));e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cd,e.buffer],{type:'application/zip'})}
+function unzip(u){const dv=new DataView(u.buffer,u.byteOffset,u.byteLength),out=[];let p=0;
+  while(p+30<=u.length&&dv.getUint32(p,true)===0x04034b50){const m=dv.getUint16(p+8,true),s=dv.getUint32(p+18,true),n=dv.getUint16(p+26,true),x=dv.getUint16(p+28,true);
+    if(m!==0)break;out.push({name:dec.decode(u.subarray(p+30,p+30+n)),data:u.subarray(p+30+n+x,p+30+n+x+s)});p+=30+n+x+s}
+  return out}
+$('exp').onclick=async()=>{const l=await all();if(!l.length)return toast('Aún no hay dibujos que descargar');toast('Preparando tus dibujos…');
+  const files=[],used=new Set();
+  for(const d of l){const base=(d.date||'')+' - '+(d.title||'Sin título').replace(/[\\/:*?"<>|]+/g,'').trim();let nm=base+'.jpg',k=2;while(used.has(nm))nm=base+' ('+(k++)+').jpg';used.add(nm);files.push({name:nm,data:await withMeta(d)})}
+  download(zip(files),'ArtChivo-dibujos-'+today()+'.zip');toast('Descargados '+l.length+' dibujos')};
+$('imp').onchange=async e=>{
+  try{const items=[];
+    for(const f of e.target.files){
+      if(/\.json$/i.test(f.name)){const j=JSON.parse(await f.text());for(const d of j.items){d.blob=await(await fetch(d.blob)).blob();await put(d)}}
+      else if(/\.zip$/i.test(f.name)){for(const z of unzip(new Uint8Array(await f.arrayBuffer())))if(/\.(jpe?g|png|webp)$/i.test(z.name))items.push({name:z.name,u:z.data,type:/png$/i.test(z.name)?'image/png':'image/jpeg'})}
+      else items.push({name:f.name,u:new Uint8Array(await f.arrayBuffer()),type:f.type||'image/jpeg'})}
+    const have=new Set((await all()).map(d=>d.title+'|'+d.date+'|'+d.blob.size));let n=0;
+    for(const it of items){const meta=readMeta(it.u)||{},m=it.name.replace(/^.*\//,'').match(/^(\d{4}-\d{2}-\d{2}) - (.*)\.\w+$/);
+      const blob=new Blob([it.u],{type:it.type}),title=meta.title||(m?m[2]:it.name.replace(/\.\w+$/,'')),date=meta.date||(m?m[1]:today());
+      if(have.has(title+'|'+date+'|'+blob.size))continue;
+      await put({id:crypto.randomUUID(),title,date,tech:meta.tech||'Otro',notes:meta.notes||'',stars:meta.stars||0,fav:!!meta.fav,blob,created:Date.now()+n});n++}
+    toast(n?n+' dibujos recuperados':'No había dibujos nuevos que añadir');renderGal()
+  }catch(err){toast('No he podido leer esos archivos')}e.target.value=''};
 
 /* ---------- Estudio de color ---------- */
 const PALS={'Navidad clásica':['#C62828','#2E7D32','#F9A825','#FAFAFA','#6D4C41','#1565C0'],'Nórdico':['#264653','#2A9D8F','#E9C46A','#F4A261','#E76F51','#8AB17D'],'Pastel':['#FFB5C2','#B5EAD7','#C7CEEA','#FFDAC1','#E2F0CB','#FFF1A8'],'Atardecer':['#FF6B6B','#FFA94D','#FFD43B','#845EF4','#C2255C','#5F3DC4'],'Bosque':['#1B4332','#40916C','#95D5B2','#D8F3DC','#774936','#DDA15E'],'Caramelo':['#FF69B4','#00C2D1','#FFE066','#9B5DE5','#00F5D4','#F15BB5'],'Vintage':['#606C38','#DDA15E','#BC6C25','#FEFAE0','#283618','#9C6644'],'Océano':['#03045E','#0077B6','#00B4D8','#90E0EF','#CAF0F8','#F4A261'],'Invierno':['#0B3C5D','#328CC1','#D9B310','#D8E2EC','#C0392B','#1D2731']};
